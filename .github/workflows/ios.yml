@@ -40,8 +40,8 @@ jobs:
         run: |
           curl -fL --retry 5 -o love-ios.zip \
             "https://github.com/love2d/love/releases/download/${LOVE_VERSION}/love-${LOVE_VERSION}-ios-source.zip"
-          unzip -q love-ios.zip -d love-src
-          LOVE_DIR=$(dirname "$(find love-src -type d -name love.xcodeproj -path '*platform/xcode/*' | head -1)")/../..
+          unzip -q love-ios.zip -x "__MACOSX/*" -d love-src
+          LOVE_DIR=$(dirname "$(find love-src -type d -name love.xcodeproj -path '*platform/xcode/*' -not -path '*__MACOSX*' | head -1)")/../..
           LOVE_DIR=$(cd "$LOVE_DIR" && pwd)
           echo "LOVE_DIR=$LOVE_DIR" >> "$GITHUB_ENV"
           echo "LÖVE source at $LOVE_DIR"
@@ -59,7 +59,7 @@ jobs:
         continue-on-error: true
         run: |
           cd "$LOVE_DIR"
-          patch -p1 --forward < "$GITHUB_WORKSPACE/.github/build/iOS/love.patch"
+          patch -p1 --forward --batch < "$GITHUB_WORKSPACE/.github/build/iOS/love.patch"
 
       - name: Set app name, bundle id and landscape-only
         run: |
