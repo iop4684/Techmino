@@ -105,8 +105,19 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             SYMROOT="$GITHUB_WORKSPACE/xbuild" \
-            build | tail -n 50
+            build > "$GITHUB_WORKSPACE/xcodebuild.log" 2>&1 || {
+              grep -nE "error:|Undefined symbol|ld: |clang: error|referenced from" "$GITHUB_WORKSPACE/xcodebuild.log" | head -150
+              exit 1
+            }
+          tail -n 5 "$GITHUB_WORKSPACE/xcodebuild.log"
           ls "$GITHUB_WORKSPACE/xbuild/Release-iphoneos"
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
 
       - name: Package IPA
         id: pkg
