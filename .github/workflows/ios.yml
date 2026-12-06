@@ -1,0 +1,138 @@
+name: Build iOS IPA
+
+# Builds an unsigned Techmino .ipa (LÖVE 11.5) for sideloading
+# (SideStore, Sideloadly, AltStore, etc. will sign it with your Apple ID).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+env:
+  LOVE_VERSION: "11.5"
+  APP_NAME: Techmino
+  BUNDLE_ID: com.techmino.sideload
+
+jobs:
+  build-ios:
+    runs-on: macos-14
+    steps:
+      - name: Checkout Techmino
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Get version
+        id: ver
+        run: |
+          V=$(grep '\["string"\]' version.lua | sed -E 's/.*"V?([^"]+)".*/\1/')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build game.love
+        run: |
+          zip -qr -9 game.love media parts Zframework conf.lua main.lua version.lua legals.md license.txt
+          ls -la game.love
+
+      - name: Download LÖVE iOS source
+        run: |
+          curl -fL --retry 5 -o love-ios.zip \
+            "https://github.com/love2d/love/releases/download/${LOVE_VERSION}/love-${LOVE_VERSION}-ios-source.zip"
+          unzip -q love-ios.zip -d love-src
+          LOVE_DIR=$(dirname "$(find love-src -type d -name love.xcodeproj -path '*platform/xcode/*' | head -1)")/../..
+          LOVE_DIR=$(cd "$LOVE_DIR" && pwd)
+          echo "LOVE_DIR=$LOVE_DIR" >> "$GITHUB_ENV"
+          echo "LÖVE source at $LOVE_DIR"
+
+      - name: Make sure iOS libraries are present
+        run: |
+          if [ ! -d "$LOVE_DIR/platform/xcode/ios/libraries" ]; then
+            echo "Libraries missing from source zip, fetching love-apple-dependencies"
+            git clone --depth 1 --branch "$LOVE_VERSION" https://github.com/love2d/love-apple-dependencies deps
+            cp -R deps/iOS/libraries "$LOVE_DIR/platform/xcode/ios/libraries"
+          fi
+          ls "$LOVE_DIR/platform/xcode/ios/libraries"
+
+      - name: Apply Techmino's LÖVE patch (vibration)
+        continue-on-error: true
+        run: |
+          cd "$LOVE_DIR"
+          patch -p1 --forward < "$GITHUB_WORKSPACE/.github/build/iOS/love.patch"
+
+      - name: Set app name, bundle id and landscape-only
+        run: |
+          PLIST="$LOVE_DIR/platform/xcode/ios/love-ios.plist"
+          PB=/usr/libexec/PlistBuddy
+          $PB -c "Set :CFBundleDisplayName $APP_NAME" "$PLIST" 2>/dev/null || $PB -c "Add :CFBundleDisplayName string $APP_NAME" "$PLIST"
+          $PB -c "Set :CFBundleName $APP_NAME" "$PLIST" 2>/dev/null || true
+          $PB -c "Set :CFBundleShortVersionString ${{ steps.ver.outputs.version }}" "$PLIST" 2>/dev/null || true
+          $PB -c "Delete :UISupportedInterfaceOrientations" "$PLIST" || true
+          $PB -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
+          $PB -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
+          $PB -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeRight" "$PLIST"
+          $PB -c "Delete :UISupportedInterfaceOrientations~ipad" "$PLIST" || true
+          $PB -c "Add :UISupportedInterfaceOrientations~ipad array" "$PLIST"
+          $PB -c "Add :UISupportedInterfaceOrientations~ipad:0 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
+          $PB -c "Add :UISupportedInterfaceOrientations~ipad:1 string UIInterfaceOrientationLandscapeRight" "$PLIST"
+          # Lets you reach the save folder from the Files app
+          $PB -c "Set :UIFileSharingEnabled true" "$PLIST" 2>/dev/null || $PB -c "Add :UIFileSharingEnabled bool true" "$PLIST"
+          $PB -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PLIST" 2>/dev/null || $PB -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST"
+
+      - name: Use Techmino icon
+        continue-on-error: true
+        run: |
+          ICON="$GITHUB_WORKSPACE/.github/build/iOS/release/icon/icon_1024x1024.png"
+          [ -f "$ICON" ] || ICON="$GITHUB_WORKSPACE/.github/build/iOS/dev/icon/icon_1024x1024.png"
+          SET=$(find "$LOVE_DIR/platform/xcode/Images.xcassets" -type d -name '*iOS*.appiconset' | head -1)
+          [ -n "$SET" ] || SET=$(find "$LOVE_DIR/platform/xcode/Images.xcassets" -type d -name '*.appiconset' | head -1)
+          echo "Icon set: $SET"
+          # Overwrite every PNG in the set with a resized Techmino icon
+          for f in "$SET"/*.png; do
+            W=$(sips -g pixelWidth "$f" | awk '/pixelWidth/{print $2}')
+            sips -z "$W" "$W" "$ICON" --out "$f" >/dev/null
+          done
+
+      - name: Build love-ios (unsigned)
+        run: |
+          cd "$LOVE_DIR/platform/xcode"
+          xcodebuild -project love.xcodeproj -target love-ios \
+            -configuration Release -sdk iphoneos \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=12.0 \
+            ENABLE_BITCODE=NO \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            SYMROOT="$GITHUB_WORKSPACE/xbuild" \
+            build | tail -n 50
+          ls "$GITHUB_WORKSPACE/xbuild/Release-iphoneos"
+
+      - name: Package IPA
+        id: pkg
+        run: |
+          APP=$(find xbuild/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App bundle: $APP"
+          cp game.love "$APP/game.love"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          NAME="Techmino_${{ steps.ver.outputs.version }}_${{ steps.ver.outputs.short }}.ipa"
+          zip -qr -0 "$NAME" Payload
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          ls -la "$NAME"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.name }}
+          path: ${{ steps.pkg.outputs.name }}
+
+      - name: Publish to "ios-latest" release (easy download on phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-latest
+          name: Techmino iOS ${{ steps.ver.outputs.version }} (${{ steps.ver.outputs.short }})
+          prerelease: true
+          make_latest: false
+          files: ${{ steps.pkg.outputs.name }}
+          body: Unsigned IPA built from ${{ github.sha }}. Sideload with SideStore / Sideloadly.
