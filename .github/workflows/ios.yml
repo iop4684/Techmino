@@ -60,6 +60,9 @@ jobs:
         run: |
           cd "$LOVE_DIR"
           patch -p1 --forward --batch < "$GITHUB_WORKSPACE/.github/build/iOS/love.patch"
+          # ColdClear bot isn't bundled for iOS: replace its loader with a no-op stub
+          perl -0pi -e 's/int luaopen_CCloader\(lua_State \*L\);/int luaopen_CCloader(lua_State *L) { (void)L; return 0; }/' src/love.cpp
+          grep -n "luaopen_CCloader" src/love.cpp
 
       - name: Set app name, bundle id and landscape-only
         run: |
